@@ -177,15 +177,117 @@ class SPWAgent:
         self._cleanup_temp(filepath)
 
     def _capture_screenshot(self, filepath: Path):
-        """Capture screenshot to file. Runs in thread executor."""
-        import mss
+        """Capture screenshot to file. Runs in thread executor.
+        Uses multiple fallback methods to handle various Windows environments."""
+        import ctypes
         from PIL import Image
 
-        with mss.MSS() as sct:
-            monitor = sct.monitors[1]  # Primary monitor
-            sct_img = sct.grab(monitor)
-            img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
+        # Set DPI awareness so we capture at full resolution
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
+
+        # Method 1: Try mss
+        try:
+            import mss
+            with mss.MSS() as sct:
+                monitor = sct.monitors[0]
+                sct_img = sct.grab(monitor)
+                img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
+                img.save(str(filepath), "PNG", optimize=True)
+                return
+        except Exception as e:
+            logger.warning(f"mss screenshot failed: {e}, trying PIL.ImageGrab...")
+
+        # Method 2: Try PIL.ImageGrab
+        try:
+            from PIL import ImageGrab
+            img = ImageGrab.grab(all_screens=True)
             img.save(str(filepath), "PNG", optimize=True)
+            return
+        except Exception as e:
+            logger.warning(f"PIL.ImageGrab failed: {e}, trying ctypes GDI...")
+
+        # Method 3: Raw ctypes GDI (most reliable on Windows)
+        try:
+            user32 = ctypes.windll.user32
+            gdi32 = ctypes.windll.gdi32
+
+            # Get virtual screen dimensions (all monitors combined)
+            SM_XVIRTUALSCREEN = 76
+            SM_YVIRTUALSCREEN = 77
+            SM_CXVIRTUALSCREEN = 78
+            SM_CYVIRTUALSCREEN = 79
+
+            left = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+            top = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+            width = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)
+            height = user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+
+            if width == 0 or height == 0:
+                # Fallback to primary monitor
+                width = user32.GetSystemMetrics(0)
+                height = user32.GetSystemMetrics(1)
+                left = 0
+                top = 0
+
+            hdesktop = user32.GetDesktopWindow()
+            desktop_dc = user32.GetWindowDC(hdesktop)
+            img_dc = gdi32.CreateCompatibleDC(desktop_dc)
+
+            SRCCOPY = 0x00CC0020
+            CAPTUREBLT = 0x40000000
+            DIB_RGB_COLORS = 0
+            BI_RGB = 0
+
+            # Create bitmap
+            hbitmap = gdi32.CreateCompatibleBitmap(desktop_dc, width, height)
+            gdi32.SelectObject(img_dc, hbitmap)
+            gdi32.BitBlt(img_dc, 0, 0, width, height, desktop_dc, left, top, SRCCOPY | CAPTUREBLT)
+
+            # Create BITMAPINFOHEADER
+            class BITMAPINFOHEADER(ctypes.Structure):
+                _fields_ = [
+                    ('biSize', ctypes.c_uint32),
+                    ('biWidth', ctypes.c_int32),
+                    ('biHeight', ctypes.c_int32),
+                    ('biPlanes', ctypes.c_uint16),
+                    ('biBitCount', ctypes.c_uint16),
+                    ('biCompression', ctypes.c_uint32),
+                    ('biSizeImage', ctypes.c_uint32),
+                    ('biXPelsPerMeter', ctypes.c_int32),
+                    ('biYPelsPerMeter', ctypes.c_int32),
+                    ('biClrUsed', ctypes.c_uint32),
+                    ('biClrImportant', ctypes.c_uint32),
+                ]
+
+            bmi = BITMAPINFOHEADER()
+            bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+            bmi.biWidth = width
+            bmi.biHeight = -height  # Top-down
+            bmi.biPlanes = 1
+            bmi.biBitCount = 32
+            bmi.biCompression = BI_RGB
+
+            img_size = width * height * 4
+            buf = ctypes.create_string_buffer(img_size)
+            gdi32.GetDIBits(img_dc, hbitmap, 0, height, buf, ctypes.byref(bmi), DIB_RGB_COLORS)
+
+            # Cleanup GDI objects
+            gdi32.DeleteObject(hbitmap)
+            gdi32.DeleteDC(img_dc)
+            user32.ReleaseDC(hdesktop, desktop_dc)
+
+            # Convert BGRA to RGB and save
+            img = Image.frombytes("RGB", (width, height), bytes(buf), "raw", "BGRX")
+            img.save(str(filepath), "PNG", optimize=True)
+            return
+        except Exception as e:
+            raise RuntimeError(f"All screenshot methods failed. Last error: {e}")
 
     def _get_windows_drives(self) -> list:
         """Get all available Windows drives with volume labels and disk usage.
@@ -484,6 +586,25 @@ class SPWAgent:
 
 
 def main():
+    # --- Single-instance guard using a Windows named mutex ---
+    # Both the registry Run key and the Startup folder shortcut will
+    # try to launch agent.exe on login. The mutex ensures only the
+    # first instance actually runs; the second sees the mutex already
+    # exists and exits silently.
+    mutex_handle = None
+    if sys.platform == 'win32':
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        MUTEX_NAME = "Global\\SPWRemoteControlAgent"
+        ERROR_ALREADY_EXISTS = 183
+
+        mutex_handle = kernel32.CreateMutexW(None, False, MUTEX_NAME)
+        if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+            logger.info("Another instance is already running. Exiting.")
+            if mutex_handle:
+                kernel32.CloseHandle(mutex_handle)
+            return
+
     agent = SPWAgent()
     try:
         asyncio.run(agent.start())
@@ -491,6 +612,12 @@ def main():
         logger.info("Agent interrupted by user")
     except Exception as e:
         logger.error(f"Fatal error: {e}")
+    finally:
+        # Release the mutex when we exit
+        if mutex_handle and sys.platform == 'win32':
+            import ctypes
+            ctypes.windll.kernel32.ReleaseMutex(mutex_handle)
+            ctypes.windll.kernel32.CloseHandle(mutex_handle)
 
 
 if __name__ == '__main__':

@@ -354,7 +354,7 @@ function renderFileBrowser(entries, path) {
   fileList.innerHTML = parentRow + entries.map(entry => {
     // For Windows drives, fullPath should be the driveLetter
     const itemName = entry.driveLetter ? entry.driveLetter : entry.name;
-    const fullPath = path ? (path + (path.endsWith('/') || path.endsWith('\\') ? '' : sep2) + itemName) : itemName;
+    const fullPath = entry.driveLetter ? entry.driveLetter : (path ? (path + (path.endsWith('/') || path.endsWith('\\') ? '' : sep2) + itemName) : itemName);
     const escapedFullPath = fullPath.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     const hasError = entry.permissions === '-' || entry.error;
     
