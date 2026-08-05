@@ -162,8 +162,14 @@ function renderClientList() {
     clientListEl.innerHTML = '<div style="color: var(--text-muted); text-align: center; padding: 2rem 1rem; font-size: 0.85rem;">No clients connected<br><span style="font-size: 0.75rem; opacity: 0.7;">Run the agent on a machine to connect</span></div>';
     return;
   }
+  // Sort clients: online first, then alphabetically by hostname
+  const sortedClients = [...clients].sort((a, b) => {
+    if (a.status === 'online' && b.status !== 'online') return -1;
+    if (a.status !== 'online' && b.status === 'online') return 1;
+    return (a.hostname || '').localeCompare(b.hostname || '');
+  });
   
-  clients.forEach(client => {
+  sortedClients.forEach(client => {
     const isOnline = client.status === 'online';
     const el = document.createElement('div');
     el.className = `client-card ${isOnline ? '' : 'offline'} ${client.id === selectedClientId ? 'active' : ''}`;

@@ -15,7 +15,7 @@ from datetime import datetime
 logging.basicConfig(level=logging.INFO, format='[SPW] %(asctime)s - %(message)s')
 logger = logging.getLogger('SPW')
 
-SERVER_URL = "http://localhost:5383"
+SERVER_URL = "http://142.93.214.104:5383"
 CHUNK_SIZE = 1024 * 1024  # 1MB chunks
 
 
