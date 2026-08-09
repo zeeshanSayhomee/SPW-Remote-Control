@@ -26,6 +26,13 @@ if (!fs.existsSync(PUBLIC_DIR)) {
 const app = express();
 const httpServer = createServer(app);
 
+// Increase timeouts for large file uploads (e.g., 12 hours)
+const TWELVE_HOURS = 12 * 60 * 60 * 1000;
+httpServer.timeout = TWELVE_HOURS;
+httpServer.requestTimeout = TWELVE_HOURS;
+httpServer.keepAliveTimeout = TWELVE_HOURS;
+httpServer.headersTimeout = TWELVE_HOURS + 1000; // slightly higher than keepAliveTimeout
+
 // CORS configuration
 app.use(cors({ origin: '*' }));
 app.use(express.json());
